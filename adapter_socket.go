@@ -32,11 +32,20 @@ type SocketAdapter struct {
 }
 
 func NewSocketAdapter(host string, useTLS bool) *SocketAdapter {
+	// On systems where CUPS validates the authenticated user against the
+	// process UID (e.g. macOS 26+), using a root certificate as a non-root
+	// process causes 403 errors. Skip default cert search paths when not
+	// running as root so no stale certificate auth is sent.
+	certSearchPaths := DefaultCertSearchPaths
+	if os.Geteuid() != 0 {
+		certSearchPaths = nil
+	}
+
 	return &SocketAdapter{
 		host:              host,
 		useTLS:            useTLS,
 		SocketSearchPaths: DefaultSocketSearchPaths,
-		CertSearchPaths:   DefaultCertSearchPaths,
+		CertSearchPaths:   certSearchPaths,
 		RequestRetryLimit: DefaultRequestRetryLimit,
 	}
 }
@@ -84,7 +93,9 @@ func (a *SocketAdapter) SendRequestContext(ctx context.Context, url string, r *R
 
 		req.Header.Set("Content-Length", strconv.Itoa(size))
 		req.Header.Set("Content-Type", ContentTypeIPP)
-		req.Header.Set("Authorization", fmt.Sprintf("Local %s", cert))
+		if cert != "" {
+			req.Header.Set("Authorization", fmt.Sprintf("Local %s", cert))
+		}
 
 		unixClient := http.Client{
 			Transport: &http.Transport{
@@ -174,8 +185,8 @@ func (a *SocketAdapter) GetCert() (string, error) {
 		}
 		defer f.Close()
 
-		buf := new(bytes.Buffer)
-		if _, err := io.Copy(buf, f); err != nil {
+		var buf bytes.Buffer
+		if _, err := io.Copy(&buf, f); err != nil {
 			return "", fmt.Errorf("unable to access certificate: %w", err)
 		}
 		return buf.String(), nil
